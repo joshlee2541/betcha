@@ -1,0 +1,43 @@
+name: Build Betcha from zip
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Unzip project
+        run: unzip -q Betcha-dev.zip
+
+      - name: Build APK
+        working-directory: NewPipe-dev
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp "$(ls NewPipe-dev/app/build/outputs/apk/continuous/*.apk | head -1)" out/Betcha.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Betcha-apk
+          path: out/Betcha.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Betcha build ${{ github.run_number }}
+          files: out/Betcha.apk
