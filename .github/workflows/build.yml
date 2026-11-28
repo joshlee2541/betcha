@@ -2,6 +2,10 @@ name: Build Betcha from zip
 
 on:
   workflow_dispatch:
+    inputs:
+      changelog:
+        description: "What's new (shown to users in the update box)"
+        default: "Bug fixes and improvements"
 
 permissions:
   contents: write
@@ -28,19 +32,81 @@ jobs:
           echo "Using $ZIP"
           mkdir project
           unzip -q "$ZIP" -d project
+          DIR="$(dirname "$(find project -name gradlew | head -1)")"
+          echo "DIR=$DIR" >> "$GITHUB_ENV"
+
+      - name: Turn on in-app updates
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          d = os.environ["DIR"]; repo = os.environ["REPO"]
+          p = d + "/app/build.gradle.kts"
+          s = open(p).read()
+          url = "https://github.com/" + repo + "/releases/latest/download/update.json"
+          assert "https://example.com/betcha/update.json" in s
+          s = s.replace("https://example.com/betcha/update.json", url)
+          # Plain app name "Betcha" and a clean app id (no branch suffix)
+          s = re.sub(r'resValue\("string", "app_name", "Betcha[^"]*"\)', 'resValue("string", "app_name", "Betcha")', s)
+          s = re.sub(r'applicationIdSuffix = "\.continuous[^"]*"', 'applicationIdSuffix = ""', s)
+          open(p, "w").write(s)
+
+          p = d + "/app/src/main/java/org/schabi/newpipe/MainActivity.java"
+          s = open(p).read()
+          pat = re.compile(r'if \(sharedPreferences\.getBoolean\(app\.getString\(R\.string\.update_app_key\), false\)\s*&& sharedPreferences\s*\.getBoolean\(app\.getString\(R\.string\.update_check_consent_key\), false\)\) \{')
+          s, n = pat.subn("if (true) {", s)
+          assert n == 1, "update check block not found"
+          open(p, "w").write(s)
+          print("patched OK")
+          PY
 
       - name: Build APK
         run: |
-          DIR="$(dirname "$(find project -name gradlew | head -1)")"
-          echo "Project folder: $DIR"
           cd "$DIR"
           chmod +x gradlew
-          ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint
+          CODE=$((10000 + ${{ github.run_number }}))
+          echo "VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint -DversionCodeOverride=$CODE
 
-      - name: Collect APK
+      - name: Create signing key (first run only)
+        run: |
+          if [ ! -f betcha-key.jks ]; then
+            keytool -genkeypair -keystore betcha-key.jks -storepass betcha-key-2026 -keypass betcha-key-2026 \
+              -alias betcha -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Betcha"
+            git config user.name "github-actions"
+            git config user.email "actions@users.noreply.github.com"
+            git add betcha-key.jks
+            git commit -m "Add Betcha signing key"
+            git push
+          fi
+
+      - name: Sign APK with the Betcha key
         run: |
           mkdir -p out
-          cp "$(find project -path '*outputs/apk/continuous/*.apk' | head -1)" out/Betcha.apk
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          SRC="$(find "$DIR" -path '*outputs/apk/continuous/*.apk' | head -1)"
+          "$BT/apksigner" sign --ks betcha-key.jks --ks-pass pass:betcha-key-2026 \
+            --key-pass pass:betcha-key-2026 --ks-key-alias betcha --out out/Betcha.apk "$SRC"
+          "$BT/apksigner" verify out/Betcha.apk
+
+      - name: Write update file
+        env:
+          CHANGELOG: ${{ github.event.inputs.changelog }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          json.dump({
+            "version_code": int(os.environ["VERSION_CODE"]),
+            "version_name": "build " + os.environ["RUN"],
+            "apk_url": "https://github.com/%s/releases/download/build-%s/Betcha.apk" % (os.environ["REPO"], os.environ["RUN"]),
+            "changelog": os.environ["CHANGELOG"],
+            "force": False
+          }, open("out/update.json", "w"), indent=2)
+          PY
+          cat out/update.json
 
       - uses: actions/upload-artifact@v7
         with:
@@ -51,4 +117,8 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: Betcha build ${{ github.run_number }}
-          files: out/Betcha.apk
+          body: ${{ github.event.inputs.changelog }}
+          make_latest: true
+          files: |
+            out/Betcha.apk
+            out/update.json
