@@ -18,18 +18,29 @@ jobs:
           java-version: '21'
 
       - name: Unzip project
-        run: unzip -q Betcha-dev.zip
+        run: |
+          ls -la
+          ZIP="$(ls *.zip 2>/dev/null | head -1)"
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: no .zip file found in the repository. Upload the project zip to the main page of the repository."
+            exit 1
+          fi
+          echo "Using $ZIP"
+          mkdir project
+          unzip -q "$ZIP" -d project
 
       - name: Build APK
-        working-directory: NewPipe-dev
         run: |
+          DIR="$(dirname "$(find project -name gradlew | head -1)")"
+          echo "Project folder: $DIR"
+          cd "$DIR"
           chmod +x gradlew
           ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint
 
       - name: Collect APK
         run: |
           mkdir -p out
-          cp "$(ls NewPipe-dev/app/build/outputs/apk/continuous/*.apk | head -1)" out/Betcha.apk
+          cp "$(find project -path '*outputs/apk/continuous/*.apk' | head -1)" out/Betcha.apk
 
       - uses: actions/upload-artifact@v7
         with:
